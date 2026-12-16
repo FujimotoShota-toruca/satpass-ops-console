@@ -1,3 +1,4 @@
+import { readOmm } from "./omm.js";
 import { passCsv, savePassPdf } from "./passExport.js";
 import { orbitRecord, normalizeOmm, epochInfo, revolutionAtEpoch } from "./orbit.js";
 import React, { useEffect, useMemo, useState } from "react";
@@ -286,7 +287,9 @@ function normalizeOrbitTrack(rawOrbit = {}) {
 
 function normalizeSatellite(raw, index = 0) {
   if (raw?.omm || raw?.NORAD_CAT_ID != null) {
-    const omm = normalizeOmm(raw.omm ?? raw);
+    const entries = typeof raw.omm === "string" ? readOmm(raw.omm) : [normalizeOmm(raw.omm ?? raw)];
+    if (entries?.length !== 1) throw new Error("satellites[].omm には1物体を指定してください。");
+    const [omm] = entries;
     return {
       id: raw.id || "norad-" + omm.NORAD_CAT_ID,
       name: raw.name || omm.OBJECT_NAME || "NORAD " + omm.NORAD_CAT_ID,
@@ -440,7 +443,7 @@ function sourceFromNameUrl(name, url, index = 0) {
   if (!cleanUrl) return null;
   return {
     id: sanitizeId(cleanName || cleanUrl, `tle-source-${index + 1}`),
-    name: cleanName || `TLE Source ${index + 1}`,
+    name: cleanName,
     url: cleanUrl,
   };
 }
@@ -448,6 +451,7 @@ function sourceFromNameUrl(name, url, index = 0) {
 function sourceFromLine(line, index = 0) {
   const trimmed = safeString(line).trim();
   if (!trimmed || trimmed.startsWith("#")) return null;
+  if (/^https?:\/\/\S+$/i.test(trimmed)) return sourceFromNameUrl("", trimmed, index);
   const match = trimmed.match(/^(.+?)\s*@\s*(https?:\/\/\S+)\s*$/i);
   if (!match) return null;
   return sourceFromNameUrl(match[1].trim(), match[2].trim(), index);
@@ -469,7 +473,7 @@ function normalizeTleSources(rawSources, rawSatellites = []) {
     rawSources.forEach((item, index) => {
       if (typeof item === "string") pushSource(sourceFromLine(item, index));
       else if (item && typeof item === "object") {
-        const url = item.url ?? item.tle_url ?? item.tleUpdateUrl ?? item.update_url ?? item.updateUrl;
+        const url = item.url ?? item.omm_url ?? item.tle_url ?? item.tleUpdateUrl ?? item.update_url ?? item.updateUrl;
         const catnr = item.catnr ?? item.cat_nr ?? item.norad_cat_id ?? item.noradCatId ?? item.norad;
         const generatedUrl = url || (catnr ? `https://celestrak.org/NORAD/elements/gp.php?CATNR=${catnr}&FORMAT=JSON` : "");
         pushSource(sourceFromNameUrl(item.name ?? item.id ?? item.label ?? `TLE Source ${index + 1}`, generatedUrl, index));
@@ -482,7 +486,7 @@ function normalizeTleSources(rawSources, rawSatellites = []) {
   if (Array.isArray(rawSatellites)) {
     rawSatellites.forEach((item, index) => {
       if (!item || typeof item !== "object") return;
-      const url = item.tle_url ?? item.update_url ?? item.tleUpdateUrl ?? item.updateUrl;
+      const url = item.omm_url ?? item.tle_url ?? item.update_url ?? item.tleUpdateUrl ?? item.updateUrl;
       const catnr = item.catnr ?? item.cat_nr ?? item.norad_cat_id ?? item.noradCatId ?? item.norad;
       const generatedUrl = url || (catnr ? `https://celestrak.org/NORAD/elements/gp.php?CATNR=${catnr}&FORMAT=JSON` : "");
       if (generatedUrl) pushSource(sourceFromNameUrl(item.name ?? item.id ?? `Satellite ${index + 1}`, generatedUrl, index));
@@ -500,33 +504,28 @@ function hasUserDefinedTle(raw) {
 }
 
 function extractPlainTleSourceText(text) {
-  const trimmed = safeString(text).trim();
-  if (!trimmed) return null;
-  if (!/@\s*https?:\/\//i.test(trimmed)) return null;
-  return { tle_sources: trimmed };
+  const lines = text.split(/\r?\n/).map(line => line.trim()).filter(line => line && !line.startsWith("#"));
+  if (!lines.length || !lines.every(line => sourceFromLine(line) && !/^[\w-]+:\s+/.test(line))) return null;
+  return { tle_sources: text };
 }
 
 async function fetchSatelliteFromTleSource(source, index = 0) {
-  const response = await fetch(normalizeCelestrakUrl(source.url), { cache: "no-store" });
-  if (!response.ok) throw new Error(`${source.name}: HTTP ${response.status}`);
+  const response = await fetch(source.url, { cache: "no-store" });
+  if (!response.ok) throw new Error((source.name || source.url) + ": HTTP " + response.status);
   const text = (await response.text()).trim();
-  let parsed;
-  if (text.startsWith("{") || text.startsWith("[")) {
-    const data = JSON.parse(text);
-    const entries = Array.isArray(data) ? data : [data];
-    if (entries.length !== 1) throw new Error(source.name + ": CATNR で1件の GP JSON を指定してください。");
-    parsed = normalizeSatellite({ omm: entries[0] }, index);
-  } else {
-    parsed = parseTleBlock(text);
-  }
-  return {
-    ...parsed,
-    id: sanitizeId(source.id || source.name || parsed.name, "sat-" + (index + 1)),
-    name: source.name || parsed.name,
-    color: SAT_COLORS[index % SAT_COLORS.length],
-    sourceUrl: normalizeCelestrakUrl(source.url),
-    fetchedAt: new Date().toISOString(),
-  };
+  const entries = readOmm(text);
+  const parsed = entries
+    ? entries.map((omm, i) => normalizeSatellite({ omm }, index + i))
+    : [parseTleBlock(text)];
+  const fetchedAt = new Date().toISOString();
+  return parsed.map((sat, i) => ({
+    ...sat,
+    id: sat.omm ? sat.id : source.id,
+    name: (parsed.length === 1 && source.name) || sat.name,
+    color: SAT_COLORS[(index + i) % SAT_COLORS.length],
+    sourceUrl: source.url,
+    fetchedAt,
+  }));
 }
 
 function normalizeConfig(rawInput) {
@@ -541,7 +540,11 @@ function normalizeConfig(rawInput) {
   const map = normalizeMap(raw.map || raw.map_settings || merged.map || {});
   const radar = normalizeRadar(raw.radar || raw.radar_chart || raw.skyline || merged.radar || {});
   const orbitTrack = normalizeOrbitTrack(raw.orbit_track || raw.orbitTrack || raw.track || merged.orbit_track || {});
-  const tleSources = normalizeTleSources(raw.tle_sources ?? raw.tle_update_urls ?? raw.tleUpdateUrls ?? raw.tle_urls ?? raw.tleUrls ?? merged.tle_sources, raw.satellites);
+  const sources = raw.tle_sources ?? raw.tle_update_urls ?? raw.tleUpdateUrls ?? raw.tle_urls ?? raw.tleUrls ?? merged.tle_sources;
+  const tleSources = normalizeTleSources(sources, raw.satellites);
+  for (const source of normalizeTleSources(raw.omm_sources ?? raw.omm_url)) {
+    if (!tleSources.some(item => item.url === source.url)) tleSources.push(source);
+  }
 
   let satellites = [];
   if (Array.isArray(raw.satellites)) {
@@ -792,13 +795,12 @@ function parseConfigText(text, filename = "") {
   const trimmed = text.trim();
   if (!trimmed) throw new Error("設定ファイルが空です。");
   const plainSources = extractPlainTleSourceText(trimmed);
-  if (plainSources && !/^\s*[\w-]+\s*:/m.test(trimmed)) return plainSources;
-  const data = filename.endsWith(".json") || trimmed.startsWith("{") || trimmed.startsWith("[") ? JSON.parse(trimmed) : yaml.load(trimmed);
-  if (data?.NORAD_CAT_ID != null || Array.isArray(data)) {
-    const entries = Array.isArray(data) ? data : [data];
-    if (!entries.length) throw new Error("GP JSON が空です。");
-    return { satellites: entries.map((omm) => ({ omm })) };
-  }
+  if (plainSources) return plainSources;
+  const records = readOmm(trimmed);
+  if (records) return { satellites: records.map(omm => ({ omm })) };
+  const data = filename.endsWith(".json") || trimmed.startsWith("{") ? JSON.parse(trimmed) : yaml.load(trimmed);
+  if (data?.NORAD_CAT_ID != null) return { satellites: [{ omm: data }] };
+  if (!isPlainObject(data)) throw new Error("設定または軌道要素の形式を判別できません。");
   return data;
 }
 
@@ -816,8 +818,9 @@ function mergeConfigFragments(fragments) {
     if (fragment.orbit_track || fragment.orbitTrack || fragment.track) merged.orbit_track = { ...(merged.orbit_track || {}), ...(fragment.orbit_track || fragment.orbitTrack || fragment.track) };
     if (fragment.ground_stations || fragment.groundStations) merged.ground_stations = fragment.ground_stations || fragment.groundStations;
     if (fragment.ground_station) merged.ground_station = fragment.ground_station;
-    if (fragment.satellites) merged.satellites = fragment.satellites;
+    if (fragment.satellites) merged.satellites = [...(merged.satellites || []), ...fragment.satellites];
     if (fragment.satellite) merged.satellite = fragment.satellite;
+    if (fragment.omm_sources || fragment.omm_url) merged.omm_sources = fragment.omm_sources ?? fragment.omm_url;
     if (fragment.tle_sources || fragment.tle_update_urls || fragment.tleUpdateUrls || fragment.tle_urls || fragment.tleUrls) merged.tle_sources = fragment.tle_sources || fragment.tle_update_urls || fragment.tleUpdateUrls || fragment.tle_urls || fragment.tleUrls;
     if (fragment.omm) merged.omm = fragment.omm;
     if (fragment.tle) merged.tle = fragment.tle;
@@ -2573,7 +2576,7 @@ function MissionSetupPanel({
           <div className="setup-toolbar">
             <label className="button file-button primary">
               Import YAML(s)
-              <input type="file" multiple accept=".yaml,.yml,.json,application/x-yaml,application/json" onChange={onImportConfigFile} />
+              <input type="file" multiple accept=".yaml,.yml,.json,.jsonl,.xml,.kvn,.omm,.csv,.tsv,.txt,application/x-yaml,application/json" onChange={onImportConfigFile} />
             </label>
             <button className="button primary" onClick={onApplyConfigText}>Apply YAML</button>
             <button className="button fetch-button" onClick={onFetchTleSources} disabled={exporting || !tleSourceCount}>Fetch TLE / OMM</button>
@@ -3040,9 +3043,6 @@ function App() {
     const trimmed = safeString(text).trim();
     if (!trimmed) throw new Error("TLE / OMM URL または TLE ブロックを入力してください。");
 
-    const sources = normalizeTleSources(trimmed);
-    if (sources.length) return { sources, satellites: [], kind: "source" };
-
     try {
       const parsed = parseTleBlock(trimmed);
       return {
@@ -3079,13 +3079,20 @@ function App() {
     return next;
   }
 
+  function catalogId(sat) {
+    return String(sat.omm?.NORAD_CAT_ID ?? sat.line1?.slice(2, 7).trim() ?? "").replace(/^0+/, "");
+  }
+
   function mergeSatellites(prevSats, addedSats) {
     const next = [...prevSats];
     addedSats.forEach((sat) => {
       if (!sat?.omm && (!sat?.line1 || !sat?.line2)) return;
-      const idx = next.findIndex((item) => item.id === sat.id
-        || (sat.sourceUrl && item.sourceUrl === sat.sourceUrl)
-        || (item.name === sat.name && (!item.omm || !sat.omm || String(item.omm.NORAD_CAT_ID) === String(sat.omm.NORAD_CAT_ID))));
+      const id = catalogId(sat);
+      const idx = next.findIndex((item) => item.id === sat.id || (
+        sat.omm || item.omm
+          ? id && catalogId(item) === id
+          : item.name === sat.name || (sat.sourceUrl && item.sourceUrl === sat.sourceUrl)
+      ));
       if (idx >= 0) next[idx] = { ...sat, color: next[idx].color || sat.color };
       else next.push({ ...sat, color: sat.color || SAT_COLORS[next.length % SAT_COLORS.length] });
     });
@@ -3158,7 +3165,8 @@ function App() {
     setConfigMessage(`${label} から取得中です。source_count=${targetSources.length}`);
     try {
       const results = await Promise.allSettled(targetSources.map((source, index) => fetchSatelliteFromTleSource(source, index)));
-      const fetched = results.filter((result) => result.status === "fulfilled").map((result) => result.value);
+      const successful = results.filter((result) => result.status === "fulfilled");
+      const fetched = successful.flatMap((result) => result.value);
       const failed = results.filter((result) => result.status === "rejected").map((result) => result.reason?.message || String(result.reason));
       if (!fetched.length) throw new Error(failed.join(" / ") || "全軌道要素取得に失敗しました。");
 
@@ -3168,12 +3176,12 @@ function App() {
       setTleFetchStatus({
         state: "fetched",
         sourceCount: targetSources.length,
-        success: fetched.length,
+        success: successful.length,
         failed: failed.length,
         timestamp: new Date().toISOString(),
         message: failed.length ? failed.join(" / ") : "Fetch completed.",
       });
-      setConfigMessage(`軌道要素取得完了: success=${fetched.length}, failed=${failed.length}${failed.length ? ` / ${failed.join(" / ")}` : ""}`);
+      setConfigMessage(`軌道要素取得完了: success=${successful.length}, failed=${failed.length}${failed.length ? ` / ${failed.join(" / ")}` : ""}`);
     } catch (error) {
       setTleFetchStatus({ state: "failed", sourceCount: targetSources.length, success: 0, failed: targetSources.length, timestamp: new Date().toISOString(), message: error.message });
       setConfigMessage(`軌道要素取得に失敗しました: ${error.message}`);

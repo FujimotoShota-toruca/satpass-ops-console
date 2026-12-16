@@ -263,9 +263,11 @@ tle_sources: |
 表示名@TLE取得URL
 ```
 
-CelesTrak `gp.php` の形式を省略すると `FORMAT=JSON` を使います。6桁以上の CATNR では明示した TLE 指定も JSON に切り替えます。1 URL につき1物体を指定してください。
+CelesTrak `gp.php` の形式を省略すると `FORMAT=JSON` を使います。6桁以上の CATNR では明示した TLE 指定も JSON に切り替えます。URL の応答が複数物体の OMM なら NORAD 番号ごとに読み込みます。
 
-GP JSON を直接保存する場合は `satellites[].omm` に1物体のオブジェクトを入れます。Quick Add では GP JSON 本文（単体または配列）も貼り付けられます。
+`tle_sources` と `omm_sources` には URL 単体や `名前@URL` を指定できます。衛星ごとの取得元には `satellites[].omm_url` または `satellites[].tle_url` を使えます。
+
+`satellites[].omm` には1物体分のオブジェクト、または `|` に続けて字下げした OMM 本文を指定します。Quick Add、URL 取得、ファイル読み込みでは JSON、JSON Lines、XML、KVN、CSV、TSV の本文を自動判別します。CSV のヘッダー省略時は CelesTrak GP の標準17列順を使います。同じ本文に同一 NORAD 番号の要素が複数ある場合は最新の Epoch を採用します。
 
 ---
 
