@@ -2651,3 +2651,30 @@ td {
   border-color: rgba(250, 204, 21, 0.32);
   box-shadow: 0 10px 24px rgba(2, 6, 23, 0.34), inset 0 0 22px rgba(250, 204, 21, 0.08);
 }
+
+.ops-data-row .doppler-output-controls.with-frequency {
+  grid-template-columns: minmax(142px, 1fr) minmax(0, 1fr);
+  align-items: end;
+}
+
+.with-frequency .doppler-setup-control {
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  margin: 0;
+}
+
+.with-frequency input,
+.with-frequency select {
+  width: 100%;
+  min-width: 0;
+}
+
+.with-frequency .doppler-export-button {
+  grid-column: 1 / -1;
+}
+
+@media (max-width: 370px) {
+  .ops-data-row .doppler-output-controls.with-frequency {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

@@ -1,3 +1,4 @@
+import { exportDopplerSettings, mergeDopplerSettings, selectDoppler, withDopplerSettings } from "./doppler.js";
 import { readOmm } from "./omm.js";
 import { passCsv, savePassPdf } from "./passExport.js";
 import { orbitRecord, normalizeOmm, epochInfo, revolutionAtEpoch } from "./orbit.js";
@@ -532,10 +533,10 @@ function normalizeConfig(rawInput) {
   const rawBase = rawInput && typeof rawInput === "object" ? rawInput : DEFAULT_RAW_CONFIG;
   const raw = flattenSetupSections(rawBase);
   const rawSettings = raw.settings || raw.other_settings || raw.ops || {};
-  const rawDoppler = raw.doppler || raw.doppler_settings || {};
+  const rawDoppler = raw.doppler ?? raw.dopplers ?? raw.doppler_settings ?? {};
   const merged = mergePlainConfig(mergePlainConfig(mergePlainConfig(DEFAULT_RAW_CONFIG, raw), rawSettings), rawDoppler);
   const app = normalizeApp(raw.app || raw.application || raw.ui || merged.app || {});
-  const ops = normalizeOps(merged);
+  const ops = withDopplerSettings(normalizeOps(merged), rawDoppler, merged.freq_id);
   const exportsConfig = normalizeExportConfig(merged);
   const map = normalizeMap(raw.map || raw.map_settings || merged.map || {});
   const radar = normalizeRadar(raw.radar || raw.radar_chart || raw.skyline || merged.radar || {});
@@ -600,10 +601,7 @@ function exportableConfig(appConfig, opsConfig, exportConfig, mapConfig, radarCo
         min_elevation_deg: station?.minElevationDeg ?? opsConfig.minElevationDeg,
         command_elevation_deg: opsConfig.commandElevationDeg,
       },
-      doppler: {
-        uplink_base_frequency_hz: opsConfig.uplinkBaseFrequencyHz,
-        downlink_base_frequency_hz: opsConfig.downlinkBaseFrequencyHz,
-      },
+      ...exportDopplerSettings(opsConfig),
       ground_station: {
         name: station?.name || "Ground Station",
         latitude_deg: station?.latDeg ?? 0,
@@ -705,9 +703,17 @@ global_setup:
     command_elevation_deg: 5.0
 
   # ドップラー設定 [Hz]
+  # freq_id は初期選択。省略時は先頭の設定を使用します。
+  freq_id: s_band
   doppler:
-    uplink_base_frequency_hz: 2036250000
-    downlink_base_frequency_hz: 2201000000
+    - id: s_band
+      name: S帯
+      uplink_base_frequency_hz: 2036250000
+      downlink_base_frequency_hz: 2201000000
+    - id: vhf_uhf
+      name: VHF / UHF
+      uplink_base_frequency_hz: 145000000
+      downlink_base_frequency_hz: 430000000
 
   # 地上局情報。複数局に対応。
   ground_stations:
@@ -811,7 +817,9 @@ function mergeConfigFragments(fragments) {
     const fragment = flattenSetupSections(originalFragment);
     if (fragment.settings || fragment.other_settings || fragment.ops) merged.settings = { ...(merged.settings || {}), ...(fragment.settings || fragment.other_settings || fragment.ops) };
     if (fragment.app || fragment.application || fragment.ui) merged.app = { ...(merged.app || {}), ...(fragment.app || fragment.application || fragment.ui) };
-    if (fragment.doppler || fragment.doppler_settings) merged.doppler = { ...(merged.doppler || {}), ...(fragment.doppler || fragment.doppler_settings) };
+    const doppler = fragment.doppler ?? fragment.dopplers ?? fragment.doppler_settings;
+    if (doppler != null) merged.doppler = mergeDopplerSettings(merged.doppler, doppler);
+    if (fragment.freq_id != null) merged.freq_id = fragment.freq_id;
     if (fragment.exports || fragment.export || fragment.output_exports || fragment.outputExports) merged.exports = mergePlainConfig(merged.exports || {}, fragment.exports || fragment.export || fragment.output_exports || fragment.outputExports);
     if (fragment.map || fragment.map_settings) merged.map = { ...(merged.map || {}), ...(fragment.map || fragment.map_settings) };
     if (fragment.radar || fragment.radar_chart || fragment.skyline) merged.radar = { ...(merged.radar || {}), ...(fragment.radar || fragment.radar_chart || fragment.skyline) };
@@ -1669,7 +1677,9 @@ async function buildDopplerZip({ appConfig, opsConfig, exportConfig, mapConfig, 
   const dayStart = parseObservationStartUtc(exportOpsConfig.observationDate, tz);
   const ymd = formatCompactDateInZone(dayStart, tz);
   const revLabel = tleRevolutionNumberLabel(sat);
-  const rootName = `${ymd}_${sanitizePathPart(exportOpsConfig.folderName)}_${revLabel}`;
+  const setupId = exportOpsConfig.activeDopplerId;
+  const setupSuffix = setupId ? "_" + sanitizePathPart(setupId) : "";
+  const rootName = `${ymd}_${sanitizePathPart(exportOpsConfig.folderName)}${setupSuffix}_${revLabel}`;
   const root = zip.folder(rootName);
 
   if (!root) throw new Error("ZIP フォルダの作成に失敗しました。");
@@ -1686,6 +1696,7 @@ async function buildDopplerZip({ appConfig, opsConfig, exportConfig, mapConfig, 
     `tle_revolution_number_at_epoch: ${revLabel}`,
     `ground_station: ${station.name}`,
     `min_elevation_deg: ${station.minElevationDeg}`,
+    ...(setupId ? [`freq_id: ${setupId}`] : []),
     `uplink_base_frequency_hz: ${exportOpsConfig.uplinkBaseFrequencyHz}`,
     `downlink_base_frequency_hz: ${exportOpsConfig.downlinkBaseFrequencyHz}`,
     `doppler_def_enabled: ${effectiveExportConfig.dopplerDefEnabled ? "true" : "false"}`,
@@ -2129,7 +2140,7 @@ function DataCard({ label, value, accent }) {
   );
 }
 
-function DopplerOutputPanel({ csvDate, onCsvDateChange, onExportZip, exporting, selectedSat, selectedStation, exportConfig }) {
+function DopplerOutputPanel({ opsConfig, onDopplerChange, csvDate, onCsvDateChange, onExportZip, exporting, selectedSat, selectedStation, exportConfig }) {
   return (
     <section className="doppler-output-strip" aria-label="Doppler CSV output controls">
       <div className="doppler-output-heading">
@@ -2140,11 +2151,23 @@ function DopplerOutputPanel({ csvDate, onCsvDateChange, onExportZip, exporting, 
           <span className="doppler-chip"><span>DEF</span><strong>{exportConfig?.dopplerDefEnabled ? "ON" : "OFF"}</strong></span>
         </div>
       </div>
-      <div className="doppler-output-controls">
+      <div className={opsConfig.dopplerProfiles ? "doppler-output-controls with-frequency" : "doppler-output-controls"}>
         <label className="inline-control doppler-date-control">
           CSV date
           <input type="date" value={csvDate} onChange={(e) => onCsvDateChange?.(e.target.value)} />
         </label>
+        {opsConfig.dopplerProfiles && (
+          <label className="inline-control doppler-setup-control">
+            freq_id
+            <select value={opsConfig.activeDopplerId} disabled={exporting} onChange={e => onDopplerChange(e.target.value)}>
+              {opsConfig.dopplerProfiles.map(profile => (
+                <option key={profile.id} value={profile.id}>
+                  {profile.name ? profile.id + " · " + profile.name : profile.id}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         <button className="button compact primary export-main-button doppler-export-button" onClick={onExportZip} disabled={exporting}>
           {exporting ? "Exporting..." : (exportConfig?.dopplerDefEnabled ? "Export Doppler CSV/DEF ZIP" : "Export Doppler CSV ZIP")}
         </button>
@@ -2691,7 +2714,7 @@ function App() {
   const [clockNow, setClockNow] = useState(new Date());
   const [timeOffsetMinutes, setTimeOffsetMinutes] = useState(0);
   const now = useMemo(() => new Date(clockNow.getTime() + safeNumber(timeOffsetMinutes, 0) * 60000), [clockNow, timeOffsetMinutes]);
-  const [configText, setConfigText] = useState(() => buildTemplateYaml());
+  const [configDraft, setConfigText] = useState(() => initialConfig.ops.dopplerProfiles ? null : buildTemplateYaml());
   const [configMessage, setConfigMessage] = useState("YAMLでTLE・地上局・周波数・地図設定を一括管理します。");
   const [tleFetchStatus, setTleFetchStatus] = useState(() => ({
     state: initialConfig.tleSources?.length ? "not_fetched" : "not_required",
@@ -2721,9 +2744,12 @@ function App() {
     [appConfig, opsConfig, exportConfig, mapConfig, radarConfig, orbitTrackConfig, tleSources, selectedSat, selectedStation, satellites, stations]
   );
 
+  const currentYaml = useMemo(() => dumpYaml(currentConfig), [currentConfig]);
+  const configText = configDraft ?? currentYaml;
+
   useEffect(() => {
-    localStorage.setItem("web-orbitron:config-yaml-v14", dumpYaml(currentConfig));
-  }, [currentConfig]);
+    localStorage.setItem(CONFIG_STORAGE_KEYS[0], currentYaml);
+  }, [currentYaml]);
 
   useEffect(() => {
     if (!running) return undefined;
@@ -2872,8 +2898,7 @@ function App() {
     setSelectedStationId(config.groundStations[0]?.id ?? "");
     setVisibleSatIds(config.satellites.map((sat) => sat.id));
     setCsvDate(formatYmdInZone(new Date(), config.ops.timezone || "Asia/Tokyo"));
-    const text = dumpYaml(exportableConfig(config.app, config.ops, config.exports || normalizeExportConfig({}), config.map, config.radar, config.orbitTrack, config.tleSources || [], config.satellites[0], config.groundStations[0], config.satellites, config.groundStations));
-    setConfigText(text);
+    setConfigText(null);
     const sourceCount = config.tleSources?.length || 0;
     setTleFetchStatus({
       state: sourceCount ? "not_fetched" : "not_required",
@@ -2927,7 +2952,7 @@ function App() {
     setTleSources(sources);
     setConfigText((prevText) => {
       try {
-        const current = parseConfigText(prevText || buildTemplateYaml());
+        const current = parseConfigText(prevText ?? currentYaml);
         return dumpYaml({ ...(current && typeof current === "object" ? current : {}), tle_sources: sources.map((source) => ({ name: source.name, url: source.url })) });
       } catch {
         return dumpYaml({ tle_sources: sources.map((source) => ({ name: source.name, url: source.url })) });
@@ -2937,7 +2962,7 @@ function App() {
   }
 
   function syncEditorFromCurrent() {
-    setConfigText(dumpYaml(currentConfig));
+    setConfigText(null);
     setConfigMessage("現在の設定をYAMLエディタへ反映しました。");
   }
 
@@ -3099,23 +3124,6 @@ function App() {
     return next;
   }
 
-  function syncYamlAfterQuickTle(nextSources, nextSatellites) {
-    const updated = exportableConfig(
-      appConfig,
-      opsConfig,
-      exportConfig,
-      mapConfig,
-      radarConfig,
-      orbitTrackConfig,
-      nextSources,
-      nextSatellites.find((sat) => sat.id === selectedSatId) || nextSatellites[0],
-      selectedStation,
-      nextSatellites,
-      stations
-    );
-    setConfigText(dumpYaml(updated));
-  }
-
   async function applyQuickTleInput({ fetchAfter = false } = {}) {
     try {
       const patch = buildQuickTleConfigPatch(quickTleText);
@@ -3126,7 +3134,7 @@ function App() {
       setSatellites(nextSats);
       if (patch.satellites[0]) setSelectedSatId(patch.satellites[0].id);
       setVisibleSatIds((prev) => Array.from(new Set([...prev, ...patch.satellites.map((sat) => sat.id)])));
-      syncYamlAfterQuickTle(nextSources, nextSats);
+      setConfigText(null);
 
       const sourceMessage = patch.sources.length ? `TLE source=${patch.sources.length}` : "";
       const satMessage = patch.satellites.length ? `sat=${patch.satellites.length}` : "";
@@ -3480,6 +3488,8 @@ function App() {
           onExportPasses={exportVisiblePasses}
         />
         <DopplerOutputPanel
+          opsConfig={opsConfig}
+          onDopplerChange={id => setOpsConfig(prev => selectDoppler(prev, id))}
           csvDate={csvDate}
           onCsvDateChange={setCsvDate}
           onExportZip={exportPassCsvZip}

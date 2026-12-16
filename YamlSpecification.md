@@ -46,7 +46,7 @@ satellites:
 | キー | 種別 | 役割 | 必須 |
 |---|---:|---|---:|
 | `settings` | object | タイムゾーン、最低仰角、観測日など | 推奨 |
-| `doppler` | object | uplink/downlink 周波数 | 推奨 |
+| `doppler` | object / array | uplink/downlink 周波数 | 推奨 |
 | `ground_stations` | array | 地上局リスト | 推奨 |
 | `satellites` | array | 衛星リスト。TLE本文またはTLE URLを持てる | 推奨 |
 | `tle_sources` | string/array/object | TLE URLリスト | 任意 |
@@ -95,6 +95,26 @@ doppler:
 |---|---:|---|
 | `uplink_base_frequency_hz` | Hz | アップリンク基準周波数 |
 | `downlink_base_frequency_hz` | Hz | ダウンリンク基準周波数 |
+
+複数の周波数を使う場合は、次のように送受信の組を配列で登録します。従来の単一設定も使用できます。
+
+```yaml
+freq_id: s_band
+doppler:
+  - id: s_band
+    name: S帯
+    uplink_base_frequency_hz: 2036250000
+    downlink_base_frequency_hz: 2201000000
+  - id: vhf_uhf
+    name: VHF / UHF
+    uplink_base_frequency_hz: 145000000
+    downlink_base_frequency_hz: 430000000
+```
+
+- 各組には一意な `id` と正の基準周波数（Hz）を指定します。`name` は任意です。
+- `freq_id` は初期選択する ID です。省略時は先頭の組を選びます。`global_setup` 内では `doppler` と同じ階層に置きます。
+- Doppler 出力欄で CSV date の横の `freq_id` を選択します。衛星・地上局とは独立して切り替えられます。1回の出力には選択中の組を使い、CSV と有効な DEF に反映します。DEF の変換設定は各組で共通です。
+- 選択中の ID と全組はブラウザおよび出力 YAML に保存されます。ID 付き設定では ZIP 名、格納フォルダ名、manifest.txt にも選択した ID が入ります。
 
 注意：`145.000` は145 MHzではなく145 Hzです。145 MHzなら `145000000` と書きます。
 

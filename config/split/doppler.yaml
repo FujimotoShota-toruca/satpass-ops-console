@@ -1,5 +1,12 @@
+freq_id: s_band
 doppler:
-  uplink_base_frequency_hz: 2036250000
-  downlink_base_frequency_hz: 2201000000
+  - id: s_band
+    name: S帯
+    uplink_base_frequency_hz: 2036250000
+    downlink_base_frequency_hz: 2201000000
+  - id: vhf_uhf
+    name: VHF / UHF
+    uplink_base_frequency_hz: 145000000
+    downlink_base_frequency_hz: 430000000
 
 # .def はローカル運用固有の派生形式なので、標準の分割doppler設定では指定しません。
