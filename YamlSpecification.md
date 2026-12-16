@@ -263,7 +263,9 @@ tle_sources: |
 表示名@TLE取得URL
 ```
 
-CelesTrak `gp.php` を使う場合は、`FORMAT=TLE` を付けることを推奨します。
+CelesTrak `gp.php` の形式を省略すると `FORMAT=JSON` を使います。6桁以上の CATNR では明示した TLE 指定も JSON に切り替えます。1 URL につき1物体を指定してください。
+
+GP JSON を直接保存する場合は `satellites[].omm` に1物体のオブジェクトを入れます。Quick Add では GP JSON 本文（単体または配列）も貼り付けられます。
 
 ---
 

@@ -1,3 +1,5 @@
+import { passCsv, savePassPdf } from "./passExport.js";
+import { orbitRecord, normalizeOmm, epochInfo, revolutionAtEpoch } from "./orbit.js";
 import React, { useEffect, useMemo, useState } from "react";
 import * as satellite from "satellite.js";
 import * as yaml from "js-yaml";
@@ -30,7 +32,7 @@ const CONFIG_STORAGE_KEYS = [
 
 
 const DEFAULT_TLE_SOURCES_TEXT = `# name@url 形式で1行1件を指定します。http://celestrak.org はブラウザ混在コンテンツ対策として https に補正します。
-ISS (ZARYA)@https://celestrak.org/NORAD/elements/gp.php?CATNR=25544&FORMAT=TLE`;
+ISS (ZARYA)@https://celestrak.org/NORAD/elements/gp.php?CATNR=25544&FORMAT=JSON`;
 
 
 const DEFAULT_RAW_CONFIG = {
@@ -191,27 +193,7 @@ function tleBlockFromSatellite(sat) {
 }
 
 function tleRevolutionNumberLabel(sat) {
-  const line2 = safeString(sat?.line2).trim();
-
-  // TLE line 2 の末尾は「5桁の周回数 + 1桁のチェックサム」になりやすい。
-  // したがって、末尾6桁をまとめて読むのではなく、次の優先順位でチェックサムを除外する。
-  //   1. 標準TLEの固定桁: columns 64-68 = revolution number at epoch
-  //      JS slice は 0-based/end-exclusive なので [63, 68)。column 69 の checksum は含まない。
-  //   2. 固定桁が崩れている場合のみ、末尾の checksum らしき1桁を分離して直前5桁を読む。
-  const fixedColumnRev = line2.length >= 68 ? line2.slice(63, 68).trim() : "";
-  if (/^\d{1,5}$/.test(fixedColumnRev)) {
-    return `rev${sanitizePathPart(fixedColumnRev)}`;
-  }
-
-  // 例: `... 15.09295256243991` の末尾 `243991` は rev=24399, checksum=1。
-  const checksumSeparatedRev = line2.match(/(\d{1,5})(\d)$/)?.[1] ?? "";
-  if (checksumSeparatedRev) {
-    return `rev${sanitizePathPart(checksumSeparatedRev)}`;
-  }
-
-  // checksum が無い/省略されたTLE相当のフォールバック。
-  const noChecksumRev = line2.match(/(\d{1,5})\s*$/)?.[1] ?? "";
-  return noChecksumRev ? `rev${sanitizePathPart(noChecksumRev)}` : "revNA";
+  return "rev" + (revolutionAtEpoch(sat) ?? "NA");
 }
 
 function normalizeApp(rawApp = {}) {
@@ -303,6 +285,15 @@ function normalizeOrbitTrack(rawOrbit = {}) {
 }
 
 function normalizeSatellite(raw, index = 0) {
+  if (raw?.omm || raw?.NORAD_CAT_ID != null) {
+    const omm = normalizeOmm(raw.omm ?? raw);
+    return {
+      id: raw.id || "norad-" + omm.NORAD_CAT_ID,
+      name: raw.name || omm.OBJECT_NAME || "NORAD " + omm.NORAD_CAT_ID,
+      color: raw.color || SAT_COLORS[index % SAT_COLORS.length],
+      omm,
+    };
+  }
   if (typeof raw?.tle === "string") {
     const parsed = parseTleBlock(raw.tle);
     return {
@@ -428,7 +419,15 @@ function normalizeCelestrakUrl(rawUrl) {
   try {
     const url = new URL(value);
     const isCelestrakGp = /(^|\.)celestrak\.org$/i.test(url.hostname) && url.pathname.toLowerCase().endsWith("/norad/elements/gp.php");
-    if (isCelestrakGp && !url.searchParams.has("FORMAT")) url.searchParams.set("FORMAT", "TLE");
+    if (isCelestrakGp) {
+      const keys = [...url.searchParams.keys()];
+      const format = keys.find((key) => key.toUpperCase() === "FORMAT");
+      const cat = keys.find((key) => key.toUpperCase() === "CATNR");
+      if (!format || (Number(url.searchParams.get(cat)) > 99999 && /^(TLE|2LE|3LE)$/i.test(url.searchParams.get(format)))) {
+        if (format) url.searchParams.delete(format);
+        url.searchParams.set("FORMAT", "JSON");
+      }
+    }
     return url.toString();
   } catch {
     return value;
@@ -472,7 +471,7 @@ function normalizeTleSources(rawSources, rawSatellites = []) {
       else if (item && typeof item === "object") {
         const url = item.url ?? item.tle_url ?? item.tleUpdateUrl ?? item.update_url ?? item.updateUrl;
         const catnr = item.catnr ?? item.cat_nr ?? item.norad_cat_id ?? item.noradCatId ?? item.norad;
-        const generatedUrl = url || (catnr ? `https://celestrak.org/NORAD/elements/gp.php?CATNR=${catnr}&FORMAT=TLE` : "");
+        const generatedUrl = url || (catnr ? `https://celestrak.org/NORAD/elements/gp.php?CATNR=${catnr}&FORMAT=JSON` : "");
         pushSource(sourceFromNameUrl(item.name ?? item.id ?? item.label ?? `TLE Source ${index + 1}`, generatedUrl, index));
       }
     });
@@ -485,7 +484,7 @@ function normalizeTleSources(rawSources, rawSatellites = []) {
       if (!item || typeof item !== "object") return;
       const url = item.tle_url ?? item.update_url ?? item.tleUpdateUrl ?? item.updateUrl;
       const catnr = item.catnr ?? item.cat_nr ?? item.norad_cat_id ?? item.noradCatId ?? item.norad;
-      const generatedUrl = url || (catnr ? `https://celestrak.org/NORAD/elements/gp.php?CATNR=${catnr}&FORMAT=TLE` : "");
+      const generatedUrl = url || (catnr ? `https://celestrak.org/NORAD/elements/gp.php?CATNR=${catnr}&FORMAT=JSON` : "");
       if (generatedUrl) pushSource(sourceFromNameUrl(item.name ?? item.id ?? `Satellite ${index + 1}`, generatedUrl, index));
     });
   }
@@ -495,8 +494,8 @@ function normalizeTleSources(rawSources, rawSatellites = []) {
 
 function hasUserDefinedTle(raw) {
   if (!raw || typeof raw !== "object") return false;
-  if (raw.tle || raw.satellite) return true;
-  if (Array.isArray(raw.satellites)) return raw.satellites.some((item) => item?.tle || item?.line1 || item?.line2);
+  if (raw.omm || raw.tle || raw.satellite) return true;
+  if (Array.isArray(raw.satellites)) return raw.satellites.some((item) => item?.omm || item?.NORAD_CAT_ID != null || item?.tle || item?.line1 || item?.line2);
   return false;
 }
 
@@ -510,16 +509,20 @@ function extractPlainTleSourceText(text) {
 async function fetchSatelliteFromTleSource(source, index = 0) {
   const response = await fetch(normalizeCelestrakUrl(source.url), { cache: "no-store" });
   if (!response.ok) throw new Error(`${source.name}: HTTP ${response.status}`);
-  const text = await response.text();
-  if (!/^\s*(?:.+\n)?1\s+/m.test(text) || !/^\s*2\s+/m.test(text)) {
-    throw new Error(`${source.name}: TLE 形式の応答ではありません。URLに FORMAT=TLE を付けてください。`);
+  const text = (await response.text()).trim();
+  let parsed;
+  if (text.startsWith("{") || text.startsWith("[")) {
+    const data = JSON.parse(text);
+    const entries = Array.isArray(data) ? data : [data];
+    if (entries.length !== 1) throw new Error(source.name + ": CATNR で1件の GP JSON を指定してください。");
+    parsed = normalizeSatellite({ omm: entries[0] }, index);
+  } else {
+    parsed = parseTleBlock(text);
   }
-  const parsed = parseTleBlock(text);
   return {
-    id: sanitizeId(source.id || source.name || parsed.name, `sat-${index + 1}`),
+    ...parsed,
+    id: sanitizeId(source.id || source.name || parsed.name, "sat-" + (index + 1)),
     name: source.name || parsed.name,
-    line1: parsed.line1,
-    line2: parsed.line2,
     color: SAT_COLORS[index % SAT_COLORS.length],
     sourceUrl: normalizeCelestrakUrl(source.url),
     fetchedAt: new Date().toISOString(),
@@ -542,9 +545,11 @@ function normalizeConfig(rawInput) {
 
   let satellites = [];
   if (Array.isArray(raw.satellites)) {
-    satellites = raw.satellites.map(normalizeSatellite).filter((sat) => sat.line1 && sat.line2);
+    satellites = raw.satellites.map(normalizeSatellite).filter((sat) => sat.omm || (sat.line1 && sat.line2));
+  } else if (raw.omm) {
+    satellites = [normalizeSatellite(raw)];
   } else if (raw.satellite) {
-    satellites = [normalizeSatellite(raw.satellite, 0)].filter((sat) => sat.line1 && sat.line2);
+    satellites = [normalizeSatellite(raw.satellite, 0)].filter((sat) => sat.omm || (sat.line1 && sat.line2));
   } else if (tleSources.length > 0 && !hasUserDefinedTle(raw)) {
     const parsed = parseTleBlock(DEFAULT_RAW_CONFIG.tle);
     satellites = [{ id: "sat-1", name: parsed.name, line1: parsed.line1, line2: parsed.line2, color: SAT_COLORS[0] }];
@@ -602,7 +607,7 @@ function exportableConfig(appConfig, opsConfig, exportConfig, mapConfig, radarCo
         longitude_deg: station?.lonDeg ?? 0,
         altitude_m: station?.heightM ?? 0,
       },
-      tle: sat ? tleBlockFromSatellite(sat) : "",
+      ...(sat?.omm ? {} : { tle: sat ? tleBlockFromSatellite(sat) : "" }),
       tle_sources: (Array.isArray(tleSources) ? tleSources : []).map((source) => ({
         id: source.id,
         name: source.name,
@@ -621,7 +626,7 @@ function exportableConfig(appConfig, opsConfig, exportConfig, mapConfig, radarCo
         name: item.name,
         color: item.color,
         ...(item.sourceUrl ? { tle_url: item.sourceUrl, fetched_at: item.fetchedAt } : {}),
-        tle: tleBlockFromSatellite(item),
+        ...(item.omm ? { omm: item.omm } : { tle: tleBlockFromSatellite(item) }),
       })),
       app: {
         title: appConfig.title,
@@ -712,7 +717,7 @@ global_setup:
 
   # 衛星情報。複数衛星に対応。
   # tle: | は 2行TLEでも3行TLEでも可。
-  # tle_url / update_url / catnr を指定した衛星は、Fetch URL TLEs でCelesTrak等からTLEを取得できます。
+  # tle_url / update_url / catnr を指定した衛星は、Fetch TLE / OMM でCelesTrak等から軌道要素を取得できます。
   satellites:
     - id: iss
       name: ISS (ZARYA)
@@ -722,11 +727,11 @@ global_setup:
         1 25544U 98067A   26001.50000000  .00010000  00000+0  18000-3 0  9990
         2 25544  51.6400 120.0000 0006000  20.0000 340.0000 15.50000000000000
 
-  # TLE取得元。name@url 形式の複数行文字列、配列、または satellites[].tle_url に対応します。
+  # 軌道要素取得元。name@url 形式の複数行文字列、配列、または satellites[].tle_url に対応します。
   # YAML一発設定でURL取得を使う場合は、下記のコメントを外して対象衛星を追加してください。
-  # CelesTrak gp.php は FORMAT=TLE を推奨します。
+  # CelesTrak gp.php は FORMAT=JSON を推奨します。
   # tle_sources: |
-  #   ISS (ZARYA)@https://celestrak.org/NORAD/elements/gp.php?CATNR=25544&FORMAT=TLE
+  #   ISS (ZARYA)@https://celestrak.org/NORAD/elements/gp.php?CATNR=25544&FORMAT=JSON
 
   # ブラウザ表示設定
   app:
@@ -788,8 +793,13 @@ function parseConfigText(text, filename = "") {
   if (!trimmed) throw new Error("設定ファイルが空です。");
   const plainSources = extractPlainTleSourceText(trimmed);
   if (plainSources && !/^\s*[\w-]+\s*:/m.test(trimmed)) return plainSources;
-  if (filename.endsWith(".json") || trimmed.startsWith("{")) return JSON.parse(trimmed);
-  return yaml.load(trimmed);
+  const data = filename.endsWith(".json") || trimmed.startsWith("{") || trimmed.startsWith("[") ? JSON.parse(trimmed) : yaml.load(trimmed);
+  if (data?.NORAD_CAT_ID != null || Array.isArray(data)) {
+    const entries = Array.isArray(data) ? data : [data];
+    if (!entries.length) throw new Error("GP JSON が空です。");
+    return { satellites: entries.map((omm) => ({ omm })) };
+  }
+  return data;
 }
 
 function mergeConfigFragments(fragments) {
@@ -809,6 +819,7 @@ function mergeConfigFragments(fragments) {
     if (fragment.satellites) merged.satellites = fragment.satellites;
     if (fragment.satellite) merged.satellite = fragment.satellite;
     if (fragment.tle_sources || fragment.tle_update_urls || fragment.tleUpdateUrls || fragment.tle_urls || fragment.tleUrls) merged.tle_sources = fragment.tle_sources || fragment.tle_update_urls || fragment.tleUpdateUrls || fragment.tle_urls || fragment.tleUrls;
+    if (fragment.omm) merged.omm = fragment.omm;
     if (fragment.tle) merged.tle = fragment.tle;
 
     for (const key of [
@@ -840,8 +851,9 @@ function timeHmsBrowser(date) {
   return `${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`;
 }
 
+const zoneFormatters = new Map();
 function getZonedParts(date, timeZone) {
-  const formatter = new Intl.DateTimeFormat("en-CA", {
+  const formatter = zoneFormatters.get(timeZone) ?? new Intl.DateTimeFormat("en-CA", {
     timeZone,
     year: "numeric",
     month: "2-digit",
@@ -852,6 +864,7 @@ function getZonedParts(date, timeZone) {
     hour12: false,
     hourCycle: "h23",
   });
+  zoneFormatters.set(timeZone, formatter);
   const parts = Object.fromEntries(formatter.formatToParts(date).map((part) => [part.type, part.value]));
   return {
     year: Number(parts.year),
@@ -872,7 +885,8 @@ function getTimeZoneOffsetMs(date, timeZone) {
 function zonedDateToUtc(year, month, day, hour, minute, second, timeZone) {
   const utcGuess = Date.UTC(year, month - 1, day, hour, minute, second);
   const offset = getTimeZoneOffsetMs(new Date(utcGuess), timeZone);
-  return new Date(utcGuess - offset);
+  const adjusted = new Date(utcGuess - offset);
+  return new Date(utcGuess - getTimeZoneOffsetMs(adjusted, timeZone));
 }
 
 function parseObservationStartUtc(observationDate, timeZone) {
@@ -901,22 +915,33 @@ function isOneDayMode(mode) {
   return selected === "1day" || selected === "day" || selected === "today";
 }
 
+function isCalendarWindow(mode) {
+  return isOneDayMode(mode) || mode === "1week" || mode === "1month";
+}
+
 function predictionStartDateFromMode(now, timeZone, mode, passDate) {
-  if (isOneDayMode(mode)) {
+  if (isCalendarWindow(mode)) {
     const targetDate = passDate || formatYmdInZone(now, timeZone);
     return parseObservationStartUtc(targetDate, timeZone);
   }
   return now;
 }
 
-function predictionHorizonHoursFromMode(now, timeZone, mode) {
+function predictionHorizonHoursFromMode(start, timeZone, mode) {
   const selected = safeString(mode, "1day").toLowerCase();
-  if (isOneDayMode(selected)) return 24;
+  if (isCalendarWindow(selected)) {
+    const { year, month, day } = getZonedParts(start, timeZone);
+    const end = selected === "1month"
+      ? zonedDateToUtc(year, month + 1, Math.min(day, new Date(Date.UTC(year, month + 1, 0)).getUTCDate()), 0, 0, 0, timeZone)
+      : zonedDateToUtc(year, month, day + (selected === "1week" ? 7 : 1), 0, 0, 0, timeZone);
+    return (end - start) / 3600000;
+  }
   return clamp(safeNumber(selected.replace("h", ""), 12), 0.25, 168);
 }
 
 function predictionHorizonLabel(mode, hours, passDate = null) {
   if (isOneDayMode(mode)) return `1Day / ${passDate || "selected date"} 00:00-24:00`;
+  if (isCalendarWindow(mode)) return "長期予測は参考値です";
   return `${hours.toFixed(0)} h from now`;
 }
 
@@ -1077,7 +1102,7 @@ function buildCommandPassTimer(pass, now, timeZone, commandElevationDeg) {
 
 function computeSatState(tle, date) {
   try {
-    const satrec = satellite.twoline2satrec(tle.line1.trim(), tle.line2.trim());
+    const satrec = orbitRecord(tle);
     const pv = satellite.propagate(satrec, date);
     if (!pv || !pv.position || !pv.velocity) return null;
 
@@ -1482,7 +1507,7 @@ function buildPassFromCrossings(tle, station, aosMs, losMs, visibleThresholdDeg,
   const aos = new Date(aosMs);
   const los = new Date(losMs);
   const max = findMaxElevationInInterval(tle, station, aosMs, losMs);
-  const rows = buildVisibleRows(tle, station, aos, los, visibleThresholdDeg, stepSec);
+  const rows = stepSec == null ? [] : buildVisibleRows(tle, station, aos, los, visibleThresholdDeg, stepSec);
   let minRange = rows[0] || max;
   for (const row of rows) {
     if ((row.obs?.rangeKm ?? Infinity) < (minRange.obs?.rangeKm ?? Infinity)) minRange = row;
@@ -1499,7 +1524,7 @@ function buildPassFromCrossings(tle, station, aosMs, losMs, visibleThresholdDeg,
   return { ...pass, ...commandWindowForPass(tle, station, pass, commandElevationDeg ?? visibleThresholdDeg) };
 }
 
-function predictPasses(tle, station, startDate, horizonHours = 12, stepSec = 30, commandElevationDeg = null) {
+function predictPasses(tle, station, startDate, horizonHours = 12, stepSec = 30, commandElevationDeg = null, includeRows = false) {
   const visibleThresholdDeg = safeNumber(station?.minElevationDeg, 0);
   const stepMs = Math.max(1, safeNumber(stepSec, 30)) * 1000;
   const requestedStartMs = startDate.getTime();
@@ -1536,10 +1561,8 @@ function predictPasses(tle, station, startDate, horizonHours = 12, stepSec = 30,
   if (inPass && passStartMs !== null) intervals.push({ aosMs: passStartMs, losMs: searchEndMs });
 
   return intervals
-    .filter((interval) => interval.losMs >= requestedStartMs && interval.aosMs <= requestedEndMs)
-    .map((interval) => buildPassFromCrossings(tle, station, interval.aosMs, interval.losMs, visibleThresholdDeg, commandElevationDeg, 1))
-    .filter(Boolean)
-    .slice(0, 64);
+    .filter((interval) => interval.losMs > requestedStartMs && interval.aosMs < requestedEndMs)
+    .map((interval) => buildPassFromCrossings(tle, station, interval.aosMs, interval.losMs, visibleThresholdDeg, commandElevationDeg, includeRows ? 1 : null));
 }
 
 function refineVisiblePass(tle, station, startMs, endMs, stepSec = 1, commandElevationDeg = null) {
@@ -1570,7 +1593,7 @@ function refineVisiblePass(tle, station, startMs, endMs, stepSec = 1, commandEle
 function computeDayPassesForExport(tle, station, ops) {
   const tz = ops.timezone || "Asia/Tokyo";
   const dayStart = parseObservationStartUtc(ops.observationDate, tz);
-  const passes = predictPasses(tle, station, dayStart, 24, 10, ops.commandElevationDeg);
+  const passes = predictPasses(tle, station, dayStart, 24, 10, ops.commandElevationDeg, true);
   const dayEnd = new Date(dayStart.getTime() + 24 * 3600 * 1000);
   return passes.filter((pass) => pass.los >= dayStart && pass.aos <= dayEnd);
 }
@@ -2154,9 +2177,10 @@ function PassTable({
   onSelectPass,
   onSelectOperationPass,
   onCopyPassText,
+  onExportPasses,
 }) {
   const selectedSet = new Set(selectedPassIndices);
-  const isDay = isOneDayMode(passWindowMode);
+  const showDate = isCalendarWindow(passWindowMode);
   return (
     <section className="panel pass-panel">
       <div className="panel-title-row">
@@ -2166,20 +2190,24 @@ function PassTable({
             Window
             <select value={passWindowMode} onChange={(e) => onPassWindowModeChange?.(e.target.value)}>
               <option value="1day">1Day</option>
+              <option value="1week">1Week</option>
+              <option value="1month">1Month</option>
               <option value="12">12h</option>
               <option value="24">24h</option>
               <option value="48">48h</option>
               <option value="72">72h</option>
             </select>
           </label>
-          {isDay ? (
+          {showDate ? (
             <label className="inline-control">
               Date
               <input type="date" value={passDate} onChange={(e) => onPassDateChange?.(e.target.value)} />
             </label>
           ) : null}
           <button className="button compact" type="button" onClick={onCopyPassText}>Text Copy</button>
-          <span className="muted small">Ops: timer schedule / Radar: plot select</span>
+          <button className="button compact" disabled={!passes.length} onClick={() => onExportPasses("csv")}>CSV</button>
+          <button className="button compact" disabled={!passes.length} onClick={() => onExportPasses("pdf")}>PDF</button>
+          <span className="muted small" title="Ops: timer schedule / Radar: plot select">{passes.length} passes</span>
           <span className="muted small">{predictionHorizonLabel(passWindowMode, horizonHours, passDate)}</span>
         </div>
       </div>
@@ -2365,17 +2393,17 @@ function OperationTargetPanel({
           <p className="muted small">運用中に頻繁に触る追尾衛星・地上局・地図表示衛星だけをここで切り替えます。設定の正本はYAMLです。</p>
         </div>
         <div className="operation-target-actions">
-          <button className="button compact" type="button" onClick={onCopySelectedTle} disabled={!selectedSat}>Copy selected TLE</button>
+          <button className="button compact" type="button" onClick={onCopySelectedTle} disabled={!selectedSat}>Copy selected {selectedSat?.omm ? "OMM" : "TLE"}</button>
           <button
             className="button compact fetch-button"
             type="button"
             onClick={onFetchTleSources}
             disabled={exporting || !tleSourceCount || tleFetchStatus?.state === "fetching"}
-            title={tleSourceCount ? "Fetch configured TLE URL sources" : "No TLE URL sources configured"}
+            title={tleSourceCount ? "Fetch configured TLE / OMM URL sources" : "No TLE / OMM URL sources configured"}
           >
-            Fetch URL TLEs
+            Fetch TLE / OMM
           </button>
-          <button className="button compact setup-button" onClick={onOpenSetup}>YAML Setup / TLE Fetch</button>
+          <button className="button compact setup-button" onClick={onOpenSetup}>YAML Setup / TLE・OMM</button>
         </div>
       </div>
       <div className="operation-target-grid">
@@ -2396,19 +2424,6 @@ function OperationTargetPanel({
     </section>
   );
 }
-
-function ViewModeSelector({ viewMode, onChange }) {
-  return (
-    <div className="view-mode-row">
-      <span className="muted small">Upper view</span>
-      <button className={viewMode === "split" ? "button compact primary" : "button compact"} onClick={() => onChange("split")}>Split</button>
-      <button className={viewMode === "radar" ? "button compact primary" : "button compact"} onClick={() => onChange("radar")}>Radar focus</button>
-      <button className={viewMode === "map" ? "button compact primary" : "button compact"} onClick={() => onChange("map")}>Map focus</button>
-    </div>
-  );
-}
-
-
 
 function MissionStatusBar({ items = [] }) {
   return (
@@ -2434,13 +2449,13 @@ function SetupStatusBar({ tleSourceCount, satelliteCount, stationCount, selected
         ? `FETCH FAILED ${tleFetchStatus?.failed ?? 0}`
         : tleSourceCount
           ? `NEEDS FETCH ${tleSourceCount}`
-          : "DIRECT TLE / NO URL";
+          : "DIRECT TLE / OMM / NO URL";
   const tone = state === "fetched" ? "ok" : state === "fetching" ? "busy" : state === "failed" ? "ng" : (tleSourceCount ? "warn" : "ok");
   const updated = tleFetchStatus?.timestamp ? new Date(tleFetchStatus.timestamp) : null;
   return (
     <div className="setup-status-bar" aria-label="YAML setup status">
       <div className="setup-status-item ok"><span>YAML</span><strong>EDITOR READY</strong></div>
-      <div className={`setup-status-item ${tone}`}><span>TLE URL</span><strong>{label}</strong></div>
+      <div className={`setup-status-item ${tone}`}><span>TLE / OMM URL</span><strong>{label}</strong></div>
       <div className="setup-status-item"><span>Satellites</span><strong>{satelliteCount}</strong></div>
       <div className="setup-status-item"><span>Ground Stations</span><strong>{stationCount}</strong></div>
       <div className="setup-status-item wide"><span>Tracking</span><strong>{selectedSatName || "--"}</strong></div>
@@ -2459,8 +2474,8 @@ function SettingsDialog({ open, onClose, children }) {
       <section className="settings-modal-window" role="dialog" aria-modal="true" aria-label="Mission setup and YAML settings">
         <div className="settings-modal-header">
           <div>
-            <h2>YAML Setup / TLE Fetch</h2>
-            <p className="muted small">VSCode風に、Quick Add / YAML Editor / Advanced Settings を分離しています。通常はYAML一括設定 → 必要ならTLE Fetch の順で操作します。</p>
+            <h2>YAML Setup / TLE・OMM</h2>
+            <p className="muted small">VSCode風に、Quick Add / YAML Editor / Advanced Settings を分離しています。通常はYAML一括設定 → 必要ならTLE / OMM Fetch の順で操作します。</p>
           </div>
           <button className="button compact" onClick={onClose}>Close</button>
         </div>
@@ -2507,13 +2522,13 @@ function MissionSetupPanel({
   onCommandElevationDegChange,
   missionStatusItems = [],
 }) {
-  const fetchRequired = tleSourceCount > 0 && missionStatusItems.some((item) => item.label === "TLE" && item.state === "warn");
+  const fetchRequired = tleSourceCount > 0 && missionStatusItems.some((item) => item.label === "TLE / OMM" && item.state === "warn");
   return (
     <section className="setup-workbench">
       <MissionStatusBar items={missionStatusItems} />
       {fetchRequired ? (
         <div className="setup-fetch-callout">
-          <strong>TLE URL sources detected.</strong> YAML内の <code>tle_sources</code> はURLリストです。設定を反映したあと、<b>Fetch URL TLEs</b> を押して衛星TLEを取得してください。
+          <strong>TLE / OMM URL sources detected.</strong> YAML内の <code>tle_sources</code> はURLリストです。設定を反映したあと、<b>Fetch TLE / OMM</b> を押して軌道要素を取得してください。
         </div>
       ) : null}
       <SetupStatusBar
@@ -2528,10 +2543,10 @@ function MissionSetupPanel({
         <div className="setup-section-head">
           <div>
             <div className="setup-section-kicker">Quick Add / temporary satellite import</div>
-            <h3>Paste name@URL list or 3-line TLE</h3>
-            <p className="muted small">通常はYAML一括設定を使います。ここは、運用中に一時的にTLE URLや3行TLEを追加したい場合の補助欄です。</p>
+            <h3>Paste name@URL, TLE or GP JSON (OMM)</h3>
+            <p className="muted small">通常はYAML一括設定を使います。ここは、運用中に一時的に取得URL、3行TLE、GP JSONを追加したい場合の補助欄です。</p>
           </div>
-          <div className="mission-status-chip">TLE sources: <strong>{tleSourceCount}</strong></div>
+          <div className="mission-status-chip">TLE / OMM sources: <strong>{tleSourceCount}</strong></div>
         </div>
         <div className="setup-quick-grid">
           <textarea
@@ -2539,7 +2554,7 @@ function MissionSetupPanel({
             spellCheck="false"
             value={quickTleText}
             onChange={(event) => onQuickTleTextChange(event.target.value)}
-            placeholder={'ISS (ZARYA)@https://celestrak.org/NORAD/elements/gp.php?CATNR=25544&FORMAT=TLE\n\nまたは\nSAT NAME\n1 .....\n2 .....'}
+            placeholder={'ISS (ZARYA)@https://celestrak.org/NORAD/elements/gp.php?CATNR=25544&FORMAT=JSON\n\nまたは\nSAT NAME\n1 .....\n2 .....'}
           />
           <div className="setup-quick-actions">
             <button className="button primary" onClick={onAddAndFetchQuickTle} disabled={exporting}>Fetch Now & Add</button>
@@ -2553,7 +2568,7 @@ function MissionSetupPanel({
           <div>
             <div className="setup-section-kicker">YAML editor / operation source of truth</div>
             <h3>Mission configuration</h3>
-            <p className="muted small">運用設定の正本です。tle_sources を含むYAMLを適用した後は、右側の Fetch URL TLEs を実行してください。</p>
+            <p className="muted small">運用設定の正本です。tle_sources を含むYAMLを適用した後は、右側の Fetch TLE / OMM を実行してください。</p>
           </div>
           <div className="setup-toolbar">
             <label className="button file-button primary">
@@ -2561,14 +2576,14 @@ function MissionSetupPanel({
               <input type="file" multiple accept=".yaml,.yml,.json,application/x-yaml,application/json" onChange={onImportConfigFile} />
             </label>
             <button className="button primary" onClick={onApplyConfigText}>Apply YAML</button>
-            <button className="button fetch-button" onClick={onFetchTleSources} disabled={exporting || !tleSourceCount}>Fetch URL TLEs</button>
+            <button className="button fetch-button" onClick={onFetchTleSources} disabled={exporting || !tleSourceCount}>Fetch TLE / OMM</button>
             <button className="button" onClick={onSyncEditorFromCurrent}>Sync from Current State</button>
           </div>
         </div>
         <div className={tleSourceCount ? "fetch-guidance active" : "fetch-guidance"}>
           {tleSourceCount
-            ? `TLE URL sources detected: ${tleSourceCount}. Apply YAML の後、Fetch URL TLEs で衛星リストを更新します。`
-            : "TLE本文を satellites[].tle に書く場合は、YAML適用だけで衛星が登録されます。URL型は tle_sources を使います。"}
+            ? `TLE / OMM URL sources detected: ${tleSourceCount}. Apply YAML の後、Fetch TLE / OMM で衛星リストを更新します。`
+            : "satellites[].tle または satellites[].omm を使う場合は、YAML適用だけで衛星が登録されます。URL型は tle_sources を使います。"}
         </div>
         <textarea
           className="setup-yaml-editor mono"
@@ -2639,7 +2654,7 @@ function MissionSetupPanel({
           </div>
           <div className="app-tools-box compact-privacy-box">
             <div className="muted tiny">Privacy / data flow</div>
-            <p className="privacy-note">YAML/ローカル画像はブラウザ内で処理されます。外部通信はTLE取得URL・外部地図/背景画像URLへのGETリクエストが中心です。</p>
+            <p className="privacy-note">YAML/ローカル画像はブラウザ内で処理されます。外部通信は軌道要素取得URL・外部地図/背景画像URLへのGETリクエストが中心です。</p>
           </div>
         </section>
       </section>
@@ -2681,11 +2696,10 @@ function App() {
     success: 0,
     failed: 0,
     timestamp: null,
-    message: initialConfig.tleSources?.length ? "TLE URL sources are configured. Fetch is required." : "No URL fetch required.",
+    message: initialConfig.tleSources?.length ? "TLE / OMM URL sources are configured. Fetch is required." : "No URL fetch required.",
   }));
   const [quickTleText, setQuickTleText] = useState("");
   const [exporting, setExporting] = useState(false);
-  const [viewMode, setViewMode] = useState("split");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [pinnedPassIndices, setPinnedPassIndices] = useState([]);
   const [selectedOperationPassKeys, setSelectedOperationPassKeys] = useState([]);
@@ -2728,15 +2742,17 @@ function App() {
     setPinnedPassIndices([]);
   }, [selectedSatId, selectedStationId, passWindowMode, passDate]);
 
+  const orbit = epochInfo(selectedSat, now);
   const selectedState = selectedSat ? computeSatState(selectedSat, now) : null;
   const look = selectedState && selectedStation ? computeLookAngles(selectedState, selectedStation) : null;
   const currentObservation = selectedSat && selectedStation ? computeObservation(selectedSat, selectedStation, now, 1) : null;
   const currentEclipse = selectedState ? computeEclipseStatus(selectedState, now) : { mode: "UNKNOWN", sunlit: false };
   const currentSunlit = currentEclipse.sunlit;
   const groundLight = selectedStation ? computeGroundLightStatus(selectedStation, now) : { mode: "--", solarElevationDeg: null };
-  const predictionTimeKey = Math.floor(now.getTime() / 60000);
-  const effectivePredictionHorizonHours = predictionHorizonHoursFromMode(now, opsConfig.timezone || "Asia/Tokyo", passWindowMode);
-  const predictionStartDate = useMemo(() => predictionStartDateFromMode(now, opsConfig.timezone || "Asia/Tokyo", passWindowMode, passDate), [predictionTimeKey, opsConfig.timezone, passWindowMode, passDate]);
+  const predictionTimeKey = isCalendarWindow(passWindowMode) && passDate ? passDate : Math.floor(now.getTime() / 60000);
+  const zone = opsConfig.timezone || "Asia/Tokyo";
+  const predictionStartDate = useMemo(() => predictionStartDateFromMode(now, zone, passWindowMode, passDate), [predictionTimeKey, zone, passWindowMode, passDate]);
+  const effectivePredictionHorizonHours = predictionHorizonHoursFromMode(predictionStartDate, zone, passWindowMode);
   const passes = useMemo(() => {
     if (!selectedSat || !selectedStation) return [];
     return predictPasses(selectedSat, selectedStation, predictionStartDate, effectivePredictionHorizonHours, safeNumber(appConfig.predictionStepSec, 30), opsConfig.commandElevationDeg);
@@ -2802,12 +2818,12 @@ function App() {
       hint: configText.trim() ? "editor ready" : "import or write YAML",
     },
     {
-      label: "TLE",
+      label: "TLE / OMM",
       value: tleSources.length
         ? (tleFetchNeedsAction ? "fetch required" : `fetched ${tleFetchStatus.success || satellites.length}/${tleSources.length}`)
         : `${satellites.length} direct`,
       state: tleSources.length ? (tleFetchNeedsAction ? "warn" : "ok") : (satellites.length ? "ok" : "warn"),
-      hint: tleSources.length ? "URL sources" : "satellites[].tle",
+      hint: tleSources.length ? "URL sources" : "satellites[].tle / omm",
     },
     {
       label: "TRACK",
@@ -2862,11 +2878,11 @@ function App() {
       success: 0,
       failed: 0,
       timestamp: null,
-      message: sourceCount ? "YAML contains TLE URL sources. Fetch is required." : "No URL fetch required.",
+      message: sourceCount ? "YAML contains TLE / OMM URL sources. Fetch is required." : "No URL fetch required.",
     });
     setConfigMessage(sourceCount
-      ? `設定を適用しました。TLE URL sources=${sourceCount}。次に Fetch URL TLEs を押してください。`
-      : "設定を適用しました。TLE本文またはデフォルトTLEを使用します。");
+      ? `設定を適用しました。TLE / OMM URL sources=${sourceCount}。次に Fetch TLE / OMM を押してください。`
+      : "設定を適用しました。設定済みの軌道要素を使用します。");
   }
 
   function applyConfigText() {
@@ -2900,7 +2916,7 @@ function App() {
   }
 
   function downloadTleSourceTemplate() {
-    downloadText("tle_sources_example.yaml", `# TLE URL source example\n# name@url 形式で1行1件を指定します。取得は Fetch URL TLEs / Fetch Now & Add で実行します。\ntle_sources: |\n${DEFAULT_TLE_SOURCES_TEXT.split("\n").filter((line) => line.trim() && !line.trim().startsWith("#")).map((line) => `  ${line}`).join("\n")}\n`, "application/x-yaml");
+    downloadText("tle_sources_example.yaml", `# TLE / OMM URL source example\n# name@url 形式で1行1件を指定します。取得は Fetch TLE / OMM / Fetch Now & Add で実行します。\ntle_sources: |\n${DEFAULT_TLE_SOURCES_TEXT.split("\n").filter((line) => line.trim() && !line.trim().startsWith("#")).map((line) => `  ${line}`).join("\n")}\n`, "application/x-yaml");
   }
 
   function loadDefaultTleSources() {
@@ -2914,7 +2930,7 @@ function App() {
         return dumpYaml({ tle_sources: sources.map((source) => ({ name: source.name, url: source.url })) });
       }
     });
-    setConfigMessage(`サンプルTLE取得元を読み込みました。source_count=${sources.length}`);
+    setConfigMessage(`サンプル軌道要素取得元を読み込みました。source_count=${sources.length}`);
   }
 
   function syncEditorFromCurrent() {
@@ -2929,7 +2945,7 @@ function App() {
       const fragments = await Promise.all(files.map(async (file) => parseConfigText(await file.text(), file.name)));
       const merged = fragments.length === 1 ? fragments[0] : mergeConfigFragments(fragments);
       applyNormalizedConfig(normalizeConfig(merged));
-      setConfigMessage(files.length === 1 ? `設定ファイルを読み込みました: ${files[0].name}。tle_sources がある場合は Fetch URL TLEs を実行してください。` : `${files.length} 個の分割YAML/JSONを読み込みました。tle_sources がある場合は Fetch URL TLEs を実行してください。`);
+      setConfigMessage(files.length === 1 ? `設定ファイルを読み込みました: ${files[0].name}。tle_sources がある場合は Fetch TLE / OMM を実行してください。` : `${files.length} 個の分割YAML/JSONを読み込みました。tle_sources がある場合は Fetch TLE / OMM を実行してください。`);
     } catch (error) {
       setConfigMessage(`設定ファイルの読み込みに失敗しました: ${error.message}`);
     } finally {
@@ -3022,7 +3038,7 @@ function App() {
 
   function buildQuickTleConfigPatch(text) {
     const trimmed = safeString(text).trim();
-    if (!trimmed) throw new Error("TLE URL または TLE ブロックを入力してください。");
+    if (!trimmed) throw new Error("TLE / OMM URL または TLE ブロックを入力してください。");
 
     const sources = normalizeTleSources(trimmed);
     if (sources.length) return { sources, satellites: [], kind: "source" };
@@ -3043,7 +3059,7 @@ function App() {
     } catch {
       const parsedConfig = parseConfigText(trimmed);
       const normalized = normalizeConfig(parsedConfig);
-      const userDefinedTle = hasUserDefinedTle(parsedConfig);
+      const userDefinedTle = hasUserDefinedTle(flattenSetupSections(parsedConfig));
       return {
         sources: normalized.tleSources || [],
         satellites: userDefinedTle ? normalized.satellites : [],
@@ -3066,9 +3082,11 @@ function App() {
   function mergeSatellites(prevSats, addedSats) {
     const next = [...prevSats];
     addedSats.forEach((sat) => {
-      if (!sat?.line1 || !sat?.line2) return;
-      const idx = next.findIndex((item) => item.id === sat.id || item.name === sat.name || item.sourceUrl === sat.sourceUrl);
-      if (idx >= 0) next[idx] = { ...next[idx], ...sat, color: next[idx].color || sat.color };
+      if (!sat?.omm && (!sat?.line1 || !sat?.line2)) return;
+      const idx = next.findIndex((item) => item.id === sat.id
+        || (sat.sourceUrl && item.sourceUrl === sat.sourceUrl)
+        || (item.name === sat.name && (!item.omm || !sat.omm || String(item.omm.NORAD_CAT_ID) === String(sat.omm.NORAD_CAT_ID))));
+      if (idx >= 0) next[idx] = { ...sat, color: next[idx].color || sat.color };
       else next.push({ ...sat, color: sat.color || SAT_COLORS[next.length % SAT_COLORS.length] });
     });
     return next;
@@ -3104,7 +3122,7 @@ function App() {
       syncYamlAfterQuickTle(nextSources, nextSats);
 
       const sourceMessage = patch.sources.length ? `TLE source=${patch.sources.length}` : "";
-      const satMessage = patch.satellites.length ? `TLE sat=${patch.satellites.length}` : "";
+      const satMessage = patch.satellites.length ? `sat=${patch.satellites.length}` : "";
       setConfigMessage(`Quick Satellite Add をYAMLへ反映しました。${[sourceMessage, satMessage].filter(Boolean).join(", ") || "no item"}`);
       if (patch.sources.length) {
         setTleFetchStatus({
@@ -3119,7 +3137,7 @@ function App() {
 
       if (fetchAfter) {
         if (!patch.sources.length) {
-          setConfigMessage("TLE本体は追加済みです。URL取得対象はありません。");
+          setConfigMessage("軌道要素は追加済みです。URL取得対象はありません。");
           return;
         }
         await fetchTleSourceList(patch.sources, "Quick TLE");
@@ -3129,10 +3147,10 @@ function App() {
     }
   }
 
-  async function fetchTleSourceList(sources, label = "TLE URL") {
+  async function fetchTleSourceList(sources, label = "TLE / OMM URL") {
     const targetSources = Array.isArray(sources) ? sources : [];
     if (!targetSources.length) {
-      setConfigMessage("TLE取得元が未設定です。tle_sources または satellites[].tle_url をYAMLに追加してください。");
+      setConfigMessage("軌道要素取得元が未設定です。tle_sources または satellites[].tle_url をYAMLに追加してください。");
       return;
     }
     setExporting(true);
@@ -3142,7 +3160,7 @@ function App() {
       const results = await Promise.allSettled(targetSources.map((source, index) => fetchSatelliteFromTleSource(source, index)));
       const fetched = results.filter((result) => result.status === "fulfilled").map((result) => result.value);
       const failed = results.filter((result) => result.status === "rejected").map((result) => result.reason?.message || String(result.reason));
-      if (!fetched.length) throw new Error(failed.join(" / ") || "全TLE取得に失敗しました。");
+      if (!fetched.length) throw new Error(failed.join(" / ") || "全軌道要素取得に失敗しました。");
 
       setSatellites((prev) => mergeSatellites(prev, fetched));
       setVisibleSatIds((prevIds) => Array.from(new Set([...prevIds, ...fetched.map((item) => item.id)])));
@@ -3155,17 +3173,17 @@ function App() {
         timestamp: new Date().toISOString(),
         message: failed.length ? failed.join(" / ") : "Fetch completed.",
       });
-      setConfigMessage(`TLE取得完了: success=${fetched.length}, failed=${failed.length}${failed.length ? ` / ${failed.join(" / ")}` : ""}`);
+      setConfigMessage(`軌道要素取得完了: success=${fetched.length}, failed=${failed.length}${failed.length ? ` / ${failed.join(" / ")}` : ""}`);
     } catch (error) {
       setTleFetchStatus({ state: "failed", sourceCount: targetSources.length, success: 0, failed: targetSources.length, timestamp: new Date().toISOString(), message: error.message });
-      setConfigMessage(`TLE取得に失敗しました: ${error.message}`);
+      setConfigMessage(`軌道要素取得に失敗しました: ${error.message}`);
     } finally {
       setExporting(false);
     }
   }
 
   async function fetchTleSources() {
-    await fetchTleSourceList(tleSources, "TLE URL");
+    await fetchTleSourceList(tleSources, "TLE / OMM URL");
   }
 
   function toggleVisibleSatellite(id) {
@@ -3213,6 +3231,33 @@ function App() {
     });
   }
 
+  async function exportVisiblePasses(format) {
+    if (!selectedSat || !selectedStation || !passes.length) return;
+    const end = new Date(+predictionStartDate + effectivePredictionHorizonHours * 3600000);
+    const report = {
+      satellite: selectedSat.name,
+      station: selectedStation.name,
+      timezone: zone,
+      period: formatIsoInZone(predictionStartDate, zone) + " - " + formatIsoInZone(end, zone),
+      rows: passes.map((pass, i) => [
+        i + 1,
+        findOperationKeyForPass(pass, selectedOperationPassKeys, operationPassRegistry) ? "YES" : "NO",
+        formatIsoInZone(pass.aos, zone),
+        formatIsoInZone(pass.maxElTime, zone),
+        formatIsoInZone(pass.los, zone),
+        pass.maxElDeg.toFixed(1),
+        pass.rangeAtMaxElKm.toFixed(0),
+      ]),
+    };
+    const name = ["passes", selectedSat.name, selectedStation.name, formatCompactDateInZone(predictionStartDate, zone), passWindowMode].map(sanitizePathPart).join("_");
+    try {
+      if (format === "csv") downloadText(name + ".csv", passCsv(report), "text/csv;charset=utf-8");
+      else await savePassPdf(report, name + ".pdf");
+    } catch (error) {
+      window.alert("可視パス表の出力に失敗しました。 " + error.message);
+    }
+  }
+
   async function copyPassTableText() {
     const text = buildPassCopyText(passes, opsConfig.timezone || "Asia/Tokyo", selectedOperationPassKeys, operationPassRegistry);
     try {
@@ -3226,13 +3271,13 @@ function App() {
 
   async function copySelectedTleText() {
     if (!selectedSat) return;
-    const text = tleBlockFromSatellite(selectedSat);
+    const text = selectedSat.omm ? JSON.stringify(selectedSat.omm, null, 2) : tleBlockFromSatellite(selectedSat);
     try {
       await navigator.clipboard.writeText(text);
-      setConfigMessage(`${selectedSat.name} のTLEテキストをクリップボードにコピーしました。`);
+      setConfigMessage(`${selectedSat.name} の軌道要素をクリップボードにコピーしました。`);
     } catch {
-      downloadText(`${sanitizePathPart(selectedSat.name)}_tle.txt`, text, "text/plain");
-      setConfigMessage("クリップボード書き込みに失敗したため、TLEテキストをファイル出力しました。");
+      downloadText(`${sanitizePathPart(selectedSat.name)}_${selectedSat.omm ? "omm.json" : "tle.txt"}`, text, "text/plain");
+      setConfigMessage("クリップボード書き込みに失敗したため、軌道要素をファイル出力しました。");
     }
   }
 
@@ -3261,12 +3306,12 @@ function App() {
       <header className="topbar compact-topbar">
         <div>
           <h1>{appConfig.title}</h1>
-          <p>TLEと地上局データから、衛星可視性・方位仰角・日照/日陰・地上軌跡・Doppler CSV計画値を表示/出力します。</p>
+          <p>TLE / OMMと地上局データから、衛星可視性・方位仰角・日照/日陰・地上軌跡・Doppler CSV計画値を表示/出力します。</p>
         </div>
         <div className="top-actions runtime-actions">
           <button className="button primary" onClick={() => setRunning((v) => !v)}>{running ? "Pause" : "Run"}</button>
           <button className="button" onClick={() => setClockNow(new Date())}>Now</button>
-          <button className="button setup-button" onClick={() => setSettingsOpen(true)}>YAML Setup / TLE Fetch</button>
+          <button className="button setup-button" onClick={() => setSettingsOpen(true)}>YAML Setup / TLE・OMM</button>
           <button className="button github-button" onClick={openGitHubRepository}>GitHub</button>
           <label className="offset-control">Offset min<input type="number" step="1" value={timeOffsetMinutes} onChange={(e) => setTimeOffsetMinutes(e.target.value)} /></label>
           <button className="button" onClick={() => setTimeOffsetMinutes(0)}>Offset 0</button>
@@ -3319,6 +3364,9 @@ function App() {
           <div className="seven-label">TRACKING SATELLITE</div>
           <div className="ops-target-name">{selectedSat?.name ?? "--"}</div>
           <div className="seven-sub">GS: {selectedStation?.name ?? "--"}</div>
+          {orbit && <div className="orbit-age" title={`Epoch ${orbit.epoch} / Epoch時点の周回数 ${orbit.rev}`}>
+            Rev@Epoch {orbit.rev} · Epoch {orbit.age}
+          </div>}
         </div>
         <SevenSegment label="GS TIME" value={formatHmsInZone(now, opsConfig.timezone || "Asia/Tokyo")} sub={`${opsConfig.timezone || "Asia/Tokyo"} / UTC ${formatUtcHms(now)} / offset ${formatSignedMinutes(timeOffsetMinutes)}`} />
         <SevenSegment label="AZIMUTH" value={look ? look.azDeg.toFixed(1) : "--.-"} sub="deg" />
@@ -3338,11 +3386,8 @@ function App() {
         />
       </section>
 
-      <ViewModeSelector viewMode={viewMode} onChange={setViewMode} />
-
-      <section className={`visual-grid split-layout focus-${viewMode}`}>
-        {viewMode !== "map" ? (
-          <section className="panel radar-panel top-radar-panel" onDoubleClick={() => setViewMode(viewMode === "radar" ? "split" : "radar")}>
+      <section className="visual-grid split-layout">
+          <section className="panel radar-panel top-radar-panel">
             <div className="panel-title-row">
               <h2>Radar Chart</h2>
               <span className={look?.visible ? "status-pill ok" : "status-pill ng"}>{look?.visible ? "VISIBLE" : "NOT VISIBLE"}</span>
@@ -3368,10 +3413,7 @@ function App() {
               {radarConfig?.attribution ? <span className="muted tiny truncate">{radarConfig.attribution}</span> : <span className="muted tiny">skyline image/CSV optional</span>}
             </div>
           </section>
-        ) : null}
-
-        {viewMode !== "radar" ? (
-          <div className="panel map-panel" onDoubleClick={() => setViewMode(viewMode === "map" ? "split" : "map")}>
+          <div className="panel map-panel">
             <MapOrbitLegend orbitTrackConfig={orbitTrackConfig} />
             <WorldMap satellites={displayedSatellites} stations={stations} now={now} appConfig={appConfig} mapConfig={mapConfig} orbitTrackConfig={orbitTrackConfig} />
             <div className="map-toolbar">
@@ -3392,7 +3434,6 @@ function App() {
               </button>
             </div>
           </div>
-        ) : null}
       </section>
 
       <OperationTargetPanel
@@ -3428,6 +3469,7 @@ function App() {
         onSelectPass={toggleSelectedRadarPass}
         onSelectOperationPass={toggleOperationPass}
           onCopyPassText={copyPassTableText}
+          onExportPasses={exportVisiblePasses}
         />
         <DopplerOutputPanel
           csvDate={csvDate}

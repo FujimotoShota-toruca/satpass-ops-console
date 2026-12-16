@@ -11,13 +11,14 @@
   "dependencies": {
     "@vitejs/plugin-react": "4.3.4",
     "js-yaml": "4.1.0",
+    "jspdf": "4.2.1",
     "jszip": "3.10.1",
     "react": "18.3.1",
     "react-dom": "18.3.1",
-    "satellite.js": "5.0.0",
+    "satellite.js": "6.0.2",
     "vite": "5.4.11"
   },
   "overrides": {
-    "satellite.js": "5.0.0"
+    "satellite.js": "6.0.2"
   }
 }

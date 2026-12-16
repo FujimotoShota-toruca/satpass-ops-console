@@ -1081,12 +1081,12 @@ td {
   text-overflow: ellipsis;
 }
 
-.view-mode-row {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 7px;
-  margin: 0 0 8px;
+.orbit-age {
+  font-size: 11px;
+  line-height: 1.2;
+  color: #7dd3fc;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
 
 .visual-grid.split-layout {
@@ -1102,15 +1102,6 @@ td {
   order: 2;
 }
 
-.visual-grid.focus-map,
-.visual-grid.focus-radar {
-  grid-template-columns: 1fr;
-}
-
-.visual-grid.focus-map .map-panel,
-.visual-grid.focus-radar .top-radar-panel {
-  height: clamp(560px, 68vh, 760px);
-}
 
 .map-panel {
   height: clamp(430px, 50vh, 620px);
@@ -1193,21 +1184,12 @@ td {
 
 @media (max-width: 1050px) {
   .ops-dashboard,
-  .visual-grid.split-layout,
-  .visual-grid.focus-map,
-  .visual-grid.focus-radar {
+  .visual-grid.split-layout {
     grid-template-columns: 1fr;
   }
 
-  .view-mode-row {
-    justify-content: flex-start;
-    flex-wrap: wrap;
-  }
-
   .top-radar-panel,
-  .map-panel,
-  .visual-grid.focus-map .map-panel,
-  .visual-grid.focus-radar .top-radar-panel {
+  .map-panel {
     height: auto;
     min-height: 470px;
   }
@@ -1403,7 +1385,7 @@ td {
 }
 
 .pass-tools .inline-control {
-  grid-template-columns: auto minmax(104px, 140px);
+  grid-template-columns: auto auto;
 }
 
 .big-export {
@@ -1532,7 +1514,12 @@ td {
   align-items: center;
 }
 
+.pass-panel h2 {
+  white-space: nowrap;
+}
+
 .pass-panel .pass-tools {
+  min-width: 0;
   justify-content: flex-end;
 }
 

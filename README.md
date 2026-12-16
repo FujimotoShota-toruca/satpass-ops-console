@@ -1,6 +1,6 @@
 # SatPass Ops Console
 
-SatPass Ops Console は、TLE と地上局情報を YAML で登録し、ブラウザ上で衛星の地上軌跡、可視パス、方位角・仰角、日照/蝕、Doppler CSV を表示・出力するフロントエンド完結型の運用支援アプリです。
+SatPass Ops Console は、TLE または GP JSON（OMM）と地上局情報を YAML で登録し、ブラウザ上で衛星の地上軌跡、可視パス、方位角・仰角、日照/蝕、Doppler CSV を表示・出力するフロントエンド完結型の運用支援アプリです。
 
 GitHub Pages: https://fujimotoshota-toruca.github.io/satpass-ops-console/
 
@@ -9,8 +9,8 @@ GitHub Pages: https://fujimotoshota-toruca.github.io/satpass-ops-console/
 - YAML による TLE・地上局・周波数・表示設定の一括管理
 - `global_setup` / `local_setup` による汎用設定と地上局固有設定の分離
 - 複数衛星・複数地上局の登録
-- CelesTrak 等のURLからのTLE取得・更新
-- 選択中衛星TLEのコピー
+- CelesTrak 等のURLからの軌道要素取得・更新
+- 選択中衛星の TLE / OMM コピー
 - SGP4 によるリアルタイム衛星位置表示
 - 地図上での衛星直下点、地上軌跡、簡易フットプリント表示
 - レーダーチャート上でのパス軌跡表示
@@ -18,6 +18,13 @@ GitHub Pages: https://fujimotoshota-toruca.github.io/satpass-ops-console/
 - 指定日1日分の Doppler CSV ZIP 出力
 - ローカル設定で明示した場合のみ、地上局仕様 `.def` の追加出力
 - GitHub Pages への静的デプロイ
+
+## 新規物体の追跡と可視パス表
+
+- YAML の `tle_sources` に `- { name: ISS, catnr: 25544 }` のように指定し、設定適用後に「Fetch TLE / OMM」を押します。カタログ番号から GP JSON を取得するため、6桁以上の物体にも使えます。既存の TLE 本文も引き続き使えます。
+- Tracking Satellite の `Rev@Epoch` は元データの Epoch 時点の周回数です。未提供の場合は「—」です。Epoch との差は画面の時計を基準にし、未来の Epoch は負号で示します。カーソルを合わせると UTC の Epoch を確認できます。
+- Visible Passes の Window で 1Week または 1Month を選び、Date に開始日を指定します。設定タイムゾーンの午前0時から7日後または翌月同日（なければ月末）の午前0時までに重なるパスを表示します。Text Copy、CSV、PDF は同じ表を対象にします。Doppler ZIP は従来どおり指定日のみです。
+- 長期予測は軌道変更や大気抵抗などでずれるため、運用前に軌道要素を更新して再確認してください。
 
 ## セットアップ
 

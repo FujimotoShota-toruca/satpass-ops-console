@@ -119,8 +119,8 @@ MVPではSVGベースの簡易地図です。`map.projection` により以下を
 
 1. YAML/JSON/プレーンテキストから `tle_sources` を読み込む。
 2. `http://www.celestrak.org` は `https://celestrak.org` に補正する。
-3. CelesTrak `gp.php` URLで `FORMAT=TLE` がなければ自動付与する。
-4. `Fetch TLE URLs` 実行時に各URLを `fetch()` し、3行TLEまたは2行TLEとして解析する。
+3. CelesTrak `gp.php` URLで形式省略時に `FORMAT=JSON` を付与する。
+4. `Fetch TLE URLs` 実行時に各URLを `fetch()` し、GP JSON（OMM）または2行・3行TLEとして解析する。
 5. 同じ `id` / `name` / `sourceUrl` が既存衛星にあれば更新し、なければ追加する。
 
 ## v8 UI flow

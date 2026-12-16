@@ -137,7 +137,7 @@ satellites:
 
 対応キー: `tle_sources`, `tle_update_urls`, `tle_urls`, `satellites[].tle_url`, `satellites[].update_url`, `satellites[].catnr`, `satellites[].norad_cat_id`。
 
-`http://www.celestrak.org/...` はブラウザの混在コンテンツ回避のため、内部で `https://celestrak.org/...` に補正します。CelesTrak `gp.php` では `FORMAT=TLE` がない場合に自動付与します。
+`http://www.celestrak.org/...` はブラウザの混在コンテンツ回避のため、内部で `https://celestrak.org/...` に補正します。CelesTrak `gp.php` では形式省略時に `FORMAT=JSON` を付与します。GP JSON の直接指定は `satellites[].omm` を使います。
 
 ## map
 
